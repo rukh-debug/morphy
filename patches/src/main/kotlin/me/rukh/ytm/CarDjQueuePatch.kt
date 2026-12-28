@@ -23,7 +23,10 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.SwitchPayload
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
@@ -42,6 +45,7 @@ private const val EXTENSION_REGISTRY_TYPE = "Lcom/google/protobuf/ExtensionRegis
 
 private const val BRIDGE_CLASS = "Lme/rukh/ytm/cardj/CarDjBridge;"
 private const val QUEUE_ACCESS_INTERFACE = "Lme/rukh/ytm/cardj/CarDjBridge\$QueueAccess;"
+private const val QUEUE_RESOLVER_INTERFACE = "Lme/rukh/ytm/cardj/CarDjBridge\$QueueResolver;"
 private const val RECEIVER_CLASS_NAME = "me.rukh.ytm.cardj.CarDjQueueReceiver"
 private const val RUKHOS_PACKAGE = "me.rukh.corollalink"
 
@@ -55,6 +59,19 @@ internal object YtmQueueEnqueueFingerprint : Fingerprint(
         "com/google/android/apps/youtube/music/player/queue/MusicPlaybackQueueOperationsManager",
         "enqueue",
         "enqueue item, QueueTarget: %s, position: %s",
+    ),
+)
+
+/** Matches YouTube Music's Dagger SwitchingProvider method that constructs MusicPlaybackQueueOperationsManager. */
+internal object YtmQueueManagerProviderFingerprint : Fingerprint(
+    parameters = emptyList(),
+    returnType = OBJECT,
+    filters = listOf(
+        methodCall(
+            definingClass = { YtmQueueEnqueueFingerprint.originalMethod.definingClass },
+            name = "<init>",
+            opcodes = listOf(Opcode.INVOKE_DIRECT, Opcode.INVOKE_DIRECT_RANGE),
+        ),
     ),
 )
 
@@ -716,11 +733,161 @@ val carDjQueuePatch = bytecodePatch(
             throw PatchException("carDjQueuePatch: no RETURN_VOID found in $managerType.<init>")
         }
 
+        // 8. Wire Dagger SingletonComponent lazy resolver so headless Android Auto playback
+        //    (MusicBrowserService + BackgroundPlayerService without opening YTM UI) can resolve
+        //    MusicPlaybackQueueOperationsManager on demand.
+        val resolverSummary = wireSingletonQueueResolver(managerType)
+
         println(
             "carDjQueuePatch: wired $managerType (cmd=$commandType, storage=$storageType, meta=$metadataType, " +
-                "videoId=${videoIdMethod.definingClass}->${videoIdMethod.name}, move=${laneMoveMethod.definingClass}->${laneMoveMethod.name}, ctorHooks=$hookSites)",
+                "videoId=${videoIdMethod.definingClass}->${videoIdMethod.name}, move=${laneMoveMethod.definingClass}->${laneMoveMethod.name}, " +
+                "ctorHooks=$hookSites, $resolverSummary)",
         )
     }
+}
+
+private fun BytecodePatchContext.wireSingletonQueueResolver(managerType: String): String {
+    val providerClassDef = YtmQueueManagerProviderFingerprint.originalClassDef
+    val providerMethod = YtmQueueManagerProviderFingerprint.originalMethod
+    val ctorCallIdx = YtmQueueManagerProviderFingerprint.instructionMatches[0].index
+    val impl = providerMethod.implementation
+        ?: throw PatchException("carDjQueuePatch: SwitchingProvider method has no body")
+
+    val insns = impl.instructions.toList()
+    val offsets = IntArray(insns.size)
+    var pos = 0
+    for (i in insns.indices) {
+        offsets[i] = pos
+        pos += insns[i].codeUnits
+    }
+    val offsetToIndex = HashMap<Int, Int>(insns.size * 2)
+    for (i in insns.indices) {
+        offsetToIndex[offsets[i]] = i
+    }
+
+    val ctorOffset = offsets[ctorCallIdx]
+    var matchedKey: Int? = null
+    var bestTarget = -1
+    for (i in insns.indices) {
+        val insn = insns[i]
+        if (insn.opcode != Opcode.PACKED_SWITCH && insn.opcode != Opcode.SPARSE_SWITCH) continue
+        val switchOffset = offsets[i]
+        val payloadOffset = switchOffset + (insn as OffsetInstruction).codeOffset
+        val payloadIdx = offsetToIndex[payloadOffset] ?: continue
+        val payload = insns[payloadIdx] as? SwitchPayload ?: continue
+        for (elem in payload.switchElements) {
+            val targetOffset = switchOffset + elem.offset
+            if (targetOffset <= ctorOffset && targetOffset > bestTarget) {
+                val targetIdx = offsetToIndex[targetOffset] ?: continue
+                val hasTerminatorBetween = (targetIdx until ctorCallIdx).any { j ->
+                    val op = insns[j].opcode
+                    op == Opcode.RETURN_OBJECT || op == Opcode.THROW
+                }
+                if (!hasTerminatorBetween) {
+                    bestTarget = targetOffset
+                    matchedKey = elem.key
+                }
+            }
+        }
+    }
+
+    val switchKey = matchedKey ?: throw PatchException(
+        "carDjQueuePatch: could not resolve Dagger switch key for $managerType in ${providerClassDef.type}->${providerMethod.name}",
+    )
+
+    val providerInterface = providerClassDef.interfaces.singleOrNull()
+        ?: throw PatchException("carDjQueuePatch: expected single Provider interface on ${providerClassDef.type}")
+    val providerGetMethod = interfaceClosure(providerInterface)
+        .mapNotNull { classDefByOrNull(it) }
+        .flatMap { it.methods }
+        .firstOrNull { it.parameterTypes.isEmpty() && it.returnType == OBJECT }
+        ?: throw PatchException("carDjQueuePatch: expected ()Object get() method in $providerInterface hierarchy")
+
+    val singletonComponentType = providerClassDef.instanceFields.singleOrNull { it.type != "I" }?.type
+        ?: throw PatchException("carDjQueuePatch: expected single SingletonComponent field on ${providerClassDef.type}")
+
+    val singletonClass = mutableClassDefBy(singletonComponentType)
+    val providerCtorSig = "${providerClassDef.type}-><init>(${singletonComponentType}I)V"
+
+    var providerField: FieldReference? = null
+    outer@ for (m in singletonClass.methods) {
+        val mInsns = m.implementation?.instructions?.toList() ?: continue
+        for (i in mInsns.indices) {
+            val insn = mInsns[i]
+            if (insn.opcode != Opcode.NEW_INSTANCE) continue
+            val typeRef = (insn as? ReferenceInstruction)?.reference?.toString()
+            if (typeRef != providerClassDef.type) continue
+
+            val endKey = minOf(i + 5, mInsns.size - 1)
+            val hasKey = (i + 1..endKey).any { j ->
+                (mInsns[j] as? NarrowLiteralInstruction)?.narrowLiteral == switchKey
+            }
+            if (!hasKey) continue
+
+            val endCtor = minOf(i + 6, mInsns.size - 1)
+            val hasCtor = (i + 1..endCtor).any { j ->
+                mInsns[j].opcode == Opcode.INVOKE_DIRECT &&
+                    (mInsns[j] as? ReferenceInstruction)?.reference?.toString() == providerCtorSig
+            }
+            if (!hasCtor) continue
+
+            val endPut = minOf(i + 10, mInsns.size - 1)
+            for (j in (i + 2)..endPut) {
+                if (mInsns[j].opcode == Opcode.IPUT_OBJECT) {
+                    val fRef = (mInsns[j] as? ReferenceInstruction)?.reference as? FieldReference
+                    if (fRef != null && fRef.definingClass == singletonComponentType && fRef.type == providerInterface) {
+                        providerField = fRef
+                        break@outer
+                    }
+                }
+            }
+        }
+    }
+
+    val resolvedField = providerField ?: throw PatchException(
+        "carDjQueuePatch: could not locate Provider field for key=$switchKey on $singletonComponentType",
+    )
+
+    if (QUEUE_RESOLVER_INTERFACE !in singletonClass.interfaces) {
+        singletonClass.interfaces.add(QUEUE_RESOLVER_INTERFACE)
+    }
+
+    addHelperMethod(
+        singletonClass,
+        name = "patch_carDjResolveQueue",
+        params = emptyList(),
+        returnType = OBJECT,
+        registers = 2,
+        smali = """
+            iget-object v0, p0, $singletonComponentType->${resolvedField.name}:$providerInterface
+            invoke-interface {v0}, $providerInterface->${providerGetMethod.name}()$OBJECT
+            move-result-object v0
+            return-object v0
+        """.trimIndent(),
+    )
+
+    val singletonCtors = singletonClass.methods.filter { it.name == "<init>" }
+    var compHooks = 0
+    for (ctor in singletonCtors) {
+        val ctorImpl = ctor.implementation ?: continue
+        val retIndices = ctorImpl.instructions
+            .withIndex()
+            .filter { it.value.opcode == Opcode.RETURN_VOID }
+            .map { it.index }
+            .asReversed()
+        for (idx in retIndices) {
+            ctor.addInstructions(
+                idx,
+                "invoke-static/range {p0 .. p0}, $BRIDGE_CLASS->captureResolver($QUEUE_RESOLVER_INTERFACE)V",
+            )
+            compHooks++
+        }
+    }
+    if (compHooks == 0) {
+        throw PatchException("carDjQueuePatch: no RETURN_VOID found in $singletonComponentType.<init>")
+    }
+
+    return "resolver=$singletonComponentType->${resolvedField.name} (key=$switchKey, compHooks=$compHooks)"
 }
 
 private data class ProtoParserRef(

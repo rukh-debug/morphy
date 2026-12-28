@@ -1,11 +1,12 @@
 package me.rukh.ytm.cardj;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -44,19 +45,72 @@ public final class CarDjBridge {
         void patch_carDjRemoveItem(Object item);
     }
 
-    private static volatile WeakReference<QueueAccess> queueRef = new WeakReference<>(null);
+    /** Implemented by YouTube Music's Dagger SingletonComponent for headless Android Auto queue resolution. */
+    public interface QueueResolver {
+        Object patch_carDjResolveQueue();
+    }
+
+    private static volatile QueueAccess queueRef = null;
+    private static volatile QueueResolver resolverRef = null;
+    private static volatile boolean lastHasActiveQueue = false;
 
     private CarDjBridge() {}
 
     /** Injection point called at the end of MusicPlaybackQueueOperationsManager.<init>. */
     public static void capture(QueueAccess access) {
         if (access == null) return;
-        queueRef = new WeakReference<>(access);
+        queueRef = access;
         Log.i(TAG, "Captured MusicPlaybackQueueOperationsManager (" + access.getClass().getName() + ")");
     }
 
+    /** Injection point called at the end of SingletonComponent.<init> for headless AA startup. */
+    public static void captureResolver(QueueResolver resolver) {
+        if (resolver == null) return;
+        resolverRef = resolver;
+        Log.i(TAG, "Captured YTM SingletonComponent queue resolver (" + resolver.getClass().getName() + ")");
+    }
+
+    private static QueueAccess ensureQueueAccess() {
+        QueueAccess existing = queueRef;
+        if (existing != null) return existing;
+        QueueResolver resolver = resolverRef;
+        if (resolver == null) return null;
+        try {
+            Object resolved;
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                resolved = resolver.patch_carDjResolveQueue();
+            } else {
+                FutureTask<Object> task = new FutureTask<>(new ResolveQueueTask(resolver));
+                new Handler(Looper.getMainLooper()).post(task);
+                resolved = task.get(5, TimeUnit.SECONDS);
+            }
+            if (resolved instanceof QueueAccess) {
+                QueueAccess qa = (QueueAccess) resolved;
+                queueRef = qa;
+                Log.i(TAG, "Lazily resolved MusicPlaybackQueueOperationsManager headlessly (" + qa.getClass().getName() + ")");
+                return qa;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Headless QueueAccess resolution failed: " + t.getMessage(), t);
+        }
+        return queueRef;
+    }
+
+    private static final class ResolveQueueTask implements Callable<Object> {
+        private final QueueResolver resolver;
+
+        ResolveQueueTask(QueueResolver resolver) {
+            this.resolver = resolver;
+        }
+
+        @Override
+        public Object call() {
+            return resolver.patch_carDjResolveQueue();
+        }
+    }
+
     public static boolean isReady() {
-        return queueRef.get() != null;
+        return queueRef != null && lastHasActiveQueue;
     }
 
     /**
@@ -64,9 +118,21 @@ public final class CarDjBridge {
      * (primary queue lane 0, topped up from autoplay lane 1 if fewer than 20 remain).
      */
     public static JSONObject snapshot() {
-        QueueAccess access = queueRef.get();
-        if (access == null) return null;
-        return runOnExecutor(access, () -> buildSnapshotLocked(access), 4);
+        QueueAccess access = ensureQueueAccess();
+        if (access == null) {
+            lastHasActiveQueue = false;
+            return null;
+        }
+        JSONObject snap = runOnExecutor(access, () -> buildSnapshotLocked(access), 4);
+        if (snap != null) {
+            int primaryCount = snap.optInt("primaryCount", 0);
+            JSONArray upNext = snap.optJSONArray("upNext");
+            boolean hasNowPlaying = snap.optJSONObject("nowPlaying") != null;
+            lastHasActiveQueue = hasNowPlaying || primaryCount > 0 || (upNext != null && upNext.length() > 0);
+        } else {
+            lastHasActiveQueue = false;
+        }
+        return snap;
     }
 
     private static JSONObject buildSnapshotLocked(QueueAccess access) throws Exception {
@@ -155,7 +221,7 @@ public final class CarDjBridge {
             return "Invalid video_id (must be 11-character YouTube ID)";
         }
 
-        QueueAccess access = queueRef.get();
+        QueueAccess access = ensureQueueAccess();
         if (access == null) {
             return "YouTube Music queue not ready yet";
         }
@@ -256,7 +322,7 @@ public final class CarDjBridge {
         if (!CarDjProto.isValidVideoId(videoId)) {
             return "Invalid video_id";
         }
-        QueueAccess access = queueRef.get();
+        QueueAccess access = ensureQueueAccess();
         if (access == null) {
             return "YouTube Music queue not ready";
         }

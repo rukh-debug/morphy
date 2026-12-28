@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.2]
+
+- **YouTube Music (`rukhOS Car DJ queue bridge`)**: Added headless Android Auto queue resolution via YouTube Music's Dagger `SingletonComponent` provider. When YouTube Music starts playing directly from Android Auto (`MusicBrowserService` / `BackgroundPlayerService`) without opening the phone app, `CarDjBridge` now lazily resolves `MusicPlaybackQueueOperationsManager` on the main looper so live Now Playing, Up Next, FIFO inserts, and removals work immediately without touching the phone.
+
 ## [1.0.1]
 
 - **Waze (`rukhOS Car DJ car-screen alerts`)**: Fixed `VerifyError` crash on Android Auto startup (`AppManager.<init>` register reuse bug where R8 overwrote `p1`/`p2` before `return-void`). Hook now fires immediately after `super()` (`Object.<init>()`) while all constructor parameters retain their verified types.
