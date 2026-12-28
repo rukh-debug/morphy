@@ -3,9 +3,9 @@ group = "me.rukh.morphy"
 patches {
     about {
         name = "Morphy"
-        description = "Personal Morphe patches for Waze, YouTube Music, and other Android apps."
+        description = "Personal Morphe patches for Waze (upstream: Forsigh/waze-patches), YouTube Music, and other Android apps."
         source = "https://github.com/rukh-debug/morphy.git"
-        author = "rukh-debug"
+        author = "rukh-debug (Waze upstream: Forsigh)"
         contact = "na"
         website = "https://github.com/rukh-debug/morphy"
         license = "GPLv3"

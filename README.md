@@ -2,6 +2,8 @@
 
 Personal Morphe patches repository for **Waze** (`com.waze`), **YouTube Music** (`com.google.android.apps.youtube.music`), and future custom Android app patches.
 
+> **Upstream Credit:** The original Waze patches in this repository are based on **[Forsigh/waze-patches](https://github.com/Forsigh/waze-patches)** (GPLv3) by **Forsigh**, along with upstream contributions from **Loupric**, **pomee4**, **bearinmindcat**, and **MorpheApp**. See [Credits](#credits) and [CREDITS.md](CREDITS.md) for full per-patch attribution.
+
 ## Add to Morphe
 
 **One tap** (open on the phone that runs Morphe Manager):
@@ -67,6 +69,18 @@ Personal Morphe patches repository for **Waze** (`com.waze`), **YouTube Music** 
 - `./gradlew buildAndroid` -> builds `patches/build/libs/patches-*.mpp`
 - `./gradlew clean generatePatchesList` -> rebuilds the bundle and updates `patches-list.json`
 
-## License & Credits
+## License
 
-Licensed under [GNU General Public License v3.0](LICENSE). Upstream patch attributions live in [CREDITS.md](CREDITS.md).
+[GNU General Public License v3.0](LICENSE).
+
+## Credits
+
+Huge credit and thanks to the original authors whose GPLv3 work made the Waze patches in this bundle possible:
+
+- **Original Waze patches**: **[Forsigh/waze-patches](https://github.com/Forsigh/waze-patches)** (GPLv3) by **Forsigh** — original author of the Waze config override engine (`ConfigOverridesPatch`, `ConfigOps`, `SdkPartner529`) and the upstream Waze patches curated here (*Auto zoom*, *Brief voice guidance*, *Cameras & hazards*, *Car trip screen text*, *Enable police & enforcement alerts*, *Lane guidance*, *Live drive sharing*, *Remove ads*, *Speed limits*, *Speedometer & limit sign*, *Traffic meter*, *Any audio app as a Waze audio partner*, and *YouTube Music as a Waze audio partner*).
+- **YouTube Music as a Waze audio partner**: ported from **[Loupric/morphe-waze-music-patch](https://github.com/Loupric/morphe-waze-music-patch)** (GPLv3) by **Loupric**.
+- **Any audio app as a Waze audio partner**: technique by **pomee4** (**[pomee4/waze-audio-patches](https://github.com/pomee4/waze-audio-patches)**).
+- **Speed-limit sign style, limit reporting & extra ad/alert keys**: ported from **[bearinmindcat/morphe-patches](https://github.com/bearinmindcat/morphe-patches)** (GPLv3) by **bearinmindcat**.
+- **Morphe patcher framework & YouTube Music queue architecture**: **[MorpheApp/morphe-patches](https://github.com/MorpheApp/morphe-patches)** (GPLv3, see [NOTICE](NOTICE)).
+
+Full per-file provenance and commit details live in [CREDITS.md](CREDITS.md).
