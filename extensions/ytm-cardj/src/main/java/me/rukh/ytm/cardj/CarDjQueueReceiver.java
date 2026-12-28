@@ -53,12 +53,16 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
         final String action = intent.getAction();
         final String requestId = safeString(intent.getStringExtra("request_id"));
 
+        final boolean ordered = isOrderedBroadcast();
+
         if (!isAuthorized(intent)) {
             String err = "Unauthorized sender";
             Log.w(CarDjBridge.TAG, err + " for action=" + action);
             String json = buildJson(false, action, "", "", requestId, err, context.getPackageName(), null);
-            setResultCode(Activity.RESULT_CANCELED);
-            setResultData(json);
+            if (ordered) {
+                setResultCode(Activity.RESULT_CANCELED);
+                setResultData(json);
+            }
             return;
         }
 
@@ -67,7 +71,7 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
         if (ACTION_PING.equals(action) || ACTION_SNAPSHOT.equals(action)) {
             final String replyAction = ACTION_SNAPSHOT.equals(action) ? "snapshot" : "ping";
             final PendingResult pending = goAsync();
-            WORKER.execute(new SnapshotTask(appContext, pending, replyAction, requestId));
+            WORKER.execute(new SnapshotTask(appContext, pending, ordered, replyAction, requestId));
             return;
         }
 
@@ -78,26 +82,28 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
             final boolean playNext = "next".equals(rawMode) || "play_next".equals(rawMode) || "fifo".equals(rawMode);
             final String mode = insertOffset >= 0 ? "fifo" : (playNext ? "next" : "add");
             final PendingResult pending = goAsync();
-            WORKER.execute(new QueueTask(appContext, pending, videoId, playNext, insertOffset, mode, requestId));
+            WORKER.execute(new QueueTask(appContext, pending, ordered, videoId, playNext, insertOffset, mode, requestId));
             return;
         }
 
         if (ACTION_QUEUE_REMOVE.equals(action)) {
             final String videoId = safeString(intent.getStringExtra("video_id")).trim();
             final PendingResult pending = goAsync();
-            WORKER.execute(new RemoveTask(appContext, pending, videoId, requestId));
+            WORKER.execute(new RemoveTask(appContext, pending, ordered, videoId, requestId));
         }
     }
 
     private static final class RemoveTask implements Runnable {
         private final Context appContext;
         private final PendingResult pending;
+        private final boolean ordered;
         private final String videoId;
         private final String requestId;
 
-        RemoveTask(Context appContext, PendingResult pending, String videoId, String requestId) {
+        RemoveTask(Context appContext, PendingResult pending, boolean ordered, String videoId, String requestId) {
             this.appContext = appContext;
             this.pending = pending;
+            this.ordered = ordered;
             this.videoId = videoId;
             this.requestId = requestId;
         }
@@ -110,15 +116,19 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
                 JSONObject snap = CarDjBridge.snapshot();
                 String json = buildJson(ok, "queue_remove", videoId, "remove", requestId, error, appContext.getPackageName(), snap);
                 Log.i(CarDjBridge.TAG, "QUEUE_REMOVE -> ok=" + ok + " video=" + videoId);
-                pending.setResultCode(ok ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
-                pending.setResultData(json);
+                if (ordered) {
+                    pending.setResultCode(ok ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
+                    pending.setResultData(json);
+                }
                 sendResultBroadcast(appContext, ok, "queue_remove", videoId, "remove", requestId, error, json);
             } catch (Throwable t) {
                 Log.e(CarDjBridge.TAG, "Remove worker failed", t);
                 String err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 String json = buildJson(false, "queue_remove", videoId, "remove", requestId, err, appContext.getPackageName(), null);
-                pending.setResultCode(Activity.RESULT_CANCELED);
-                pending.setResultData(json);
+                if (ordered) {
+                    pending.setResultCode(Activity.RESULT_CANCELED);
+                    pending.setResultData(json);
+                }
                 sendResultBroadcast(appContext, false, "queue_remove", videoId, "remove", requestId, err, json);
             } finally {
                 pending.finish();
@@ -129,12 +139,14 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
     private static final class SnapshotTask implements Runnable {
         private final Context appContext;
         private final PendingResult pending;
+        private final boolean ordered;
         private final String replyAction;
         private final String requestId;
 
-        SnapshotTask(Context appContext, PendingResult pending, String replyAction, String requestId) {
+        SnapshotTask(Context appContext, PendingResult pending, boolean ordered, String replyAction, String requestId) {
             this.appContext = appContext;
             this.pending = pending;
+            this.ordered = ordered;
             this.replyAction = replyAction;
             this.requestId = requestId;
         }
@@ -146,15 +158,19 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
                 String json = buildJson(true, replyAction, "", "", requestId, null, appContext.getPackageName(), snap);
                 Log.i(CarDjBridge.TAG, replyAction.toUpperCase() + " -> ready=" + CarDjBridge.isReady()
                         + " hasSnap=" + (snap != null));
-                pending.setResultCode(Activity.RESULT_OK);
-                pending.setResultData(json);
+                if (ordered) {
+                    pending.setResultCode(Activity.RESULT_OK);
+                    pending.setResultData(json);
+                }
                 sendResultBroadcast(appContext, true, replyAction, "", "", requestId, null, json);
             } catch (Throwable t) {
                 Log.e(CarDjBridge.TAG, "Snapshot worker failed", t);
                 String err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 String json = buildJson(false, replyAction, "", "", requestId, err, appContext.getPackageName(), null);
-                pending.setResultCode(Activity.RESULT_CANCELED);
-                pending.setResultData(json);
+                if (ordered) {
+                    pending.setResultCode(Activity.RESULT_CANCELED);
+                    pending.setResultData(json);
+                }
                 sendResultBroadcast(appContext, false, replyAction, "", "", requestId, err, json);
             } finally {
                 pending.finish();
@@ -165,6 +181,7 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
     private static final class QueueTask implements Runnable {
         private final Context appContext;
         private final PendingResult pending;
+        private final boolean ordered;
         private final String videoId;
         private final boolean playNext;
         private final int insertOffset;
@@ -174,6 +191,7 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
         QueueTask(
                 Context appContext,
                 PendingResult pending,
+                boolean ordered,
                 String videoId,
                 boolean playNext,
                 int insertOffset,
@@ -182,6 +200,7 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
         ) {
             this.appContext = appContext;
             this.pending = pending;
+            this.ordered = ordered;
             this.videoId = videoId;
             this.playNext = playNext;
             this.insertOffset = insertOffset;
@@ -197,15 +216,19 @@ public final class CarDjQueueReceiver extends BroadcastReceiver {
                 JSONObject snap = ok ? CarDjBridge.snapshot() : null;
                 String json = buildJson(ok, "queue_add", videoId, mode, requestId, error, appContext.getPackageName(), snap);
                 Log.i(CarDjBridge.TAG, "QUEUE_ADD -> ok=" + ok + " video=" + videoId + " offset=" + insertOffset);
-                pending.setResultCode(ok ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
-                pending.setResultData(json);
+                if (ordered) {
+                    pending.setResultCode(ok ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
+                    pending.setResultData(json);
+                }
                 sendResultBroadcast(appContext, ok, "queue_add", videoId, mode, requestId, error, json);
             } catch (Throwable t) {
                 Log.e(CarDjBridge.TAG, "Receiver worker failed", t);
                 String err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 String json = buildJson(false, "queue_add", videoId, mode, requestId, err, appContext.getPackageName(), null);
-                pending.setResultCode(Activity.RESULT_CANCELED);
-                pending.setResultData(json);
+                if (ordered) {
+                    pending.setResultCode(Activity.RESULT_CANCELED);
+                    pending.setResultData(json);
+                }
                 sendResultBroadcast(appContext, false, "queue_add", videoId, mode, requestId, err, json);
             } finally {
                 pending.finish();

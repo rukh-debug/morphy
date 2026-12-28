@@ -7,6 +7,7 @@ import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.patch.stringOption
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import io.github.forsigh.waze.WazeConstants.COMPATIBILITY_WAZE
 import org.w3c.dom.Element
 
@@ -153,14 +154,20 @@ val wazeCarDjAlertPatch = bytecodePatch(
             "wazeCarDjAlertPatch: androidx/car/app/AppManager.<init>(CarContext, HostDispatcher, Lifecycle) not found"
         )
 
-        val ctorRetIdx = ctor.implementation?.instructions?.indexOfLast { it.opcode == Opcode.RETURN_VOID }
-            ?: -1
-        if (ctorRetIdx < 0) {
-            throw PatchException("wazeCarDjAlertPatch: AppManager.<init> has no return-void")
+        // Insert immediately after super() (`Object.<init>()`), BEFORE R8-reused parameter
+        // registers (p1/p2) are clobbered by AppManager$1 / HandlerThread / synthetic lambdas.
+        val ctorInstructions = ctor.implementation?.instructions
+            ?: throw PatchException("wazeCarDjAlertPatch: AppManager.<init> has no implementation")
+        val superIdx = ctorInstructions.indexOfFirst { insn ->
+            insn.opcode == Opcode.INVOKE_DIRECT &&
+                (insn as? ReferenceInstruction)?.reference?.toString() == "Ljava/lang/Object;-><init>()V"
+        }
+        if (superIdx < 0) {
+            throw PatchException("wazeCarDjAlertPatch: AppManager.<init> missing Object.<init>() super call")
         }
 
         ctor.addInstructions(
-            ctorRetIdx,
+            superIdx + 1,
             "invoke-static/range {p0 .. p3}, $WAZE_DJ_BRIDGE->onAppManagerCreated(" +
                 "Landroidx/car/app/AppManager;" +
                 "Landroidx/car/app/CarContext;" +
@@ -168,6 +175,6 @@ val wazeCarDjAlertPatch = bytecodePatch(
                 "Landroidx/lifecycle/Lifecycle;)V",
         )
 
-        println("wazeCarDjAlertPatch: hooked androidx/car/app/AppManager.<init> -> $WAZE_DJ_BRIDGE")
+        println("wazeCarDjAlertPatch: hooked androidx/car/app/AppManager.<init> (idx=${superIdx + 1}) -> $WAZE_DJ_BRIDGE")
     }
 }
